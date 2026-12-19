@@ -144,6 +144,12 @@ COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
+RUN test -f /opt/wordlists/fuzz-Bo0oM.txt && \
+    test -f /opt/wordlists/raft-large-directories.txt && \
+    test -f /opt/wordlists/raft-large-files.txt && \
+    echo 'fab581f84330915e9c10770a35d6d0853d1247ce80670243e3a7475e537dc33b  /opt/wordlists/fuzz-Bo0oM.txt' | sha256sum -c - && \
+    echo 'a85795c71df1269772054dfc13edda2fc80edaf24d59abcd98c8a62dd76d4820  /opt/wordlists/raft-large-directories.txt' | sha256sum -c - && \
+    echo 'b60bbf6c71a3b213061e23a0c4e98ba63e43dcb7e2de24307cb216a2c3d9771d  /opt/wordlists/raft-large-files.txt' | sha256sum -c -
 
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/

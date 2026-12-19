@@ -1,6 +1,6 @@
 # ARTEX bundled ffuf wordlists
 
-Small, curated, offline-first wordlists so `ffuf` works out of the box in every
+Offline-first wordlists so `ffuf` works out of the box in every
 deployment (Docker image, release zip, local checkout) without downloading
 SecLists at runtime.
 
@@ -10,14 +10,17 @@ SecLists at runtime.
 | `api.txt` | API path segments (`/api/FUZZ`) | `/opt/wordlists/api.txt` | `./wordlists/api.txt` |
 | `subdomains.txt` | vhost fuzz (`Host: FUZZ.target`) | `/opt/wordlists/subdomains.txt` | `./wordlists/subdomains.txt` |
 | `params.txt` | parameter names (`?FUZZ=test`) | `/opt/wordlists/params.txt` | `./wordlists/params.txt` |
+| `fuzz-Bo0oM.txt` | additional web-origin check | `/opt/wordlists/fuzz-Bo0oM.txt` | `./wordlists/fuzz-Bo0oM.txt` |
+| `raft-large-directories.txt` | deep directory discovery | `/opt/wordlists/raft-large-directories.txt` | `./wordlists/raft-large-directories.txt` |
+| `raft-large-files.txt` | deep file discovery, without `-e` by default | `/opt/wordlists/raft-large-files.txt` | `./wordlists/raft-large-files.txt` |
 
 `WORDLISTS_DIR` / `FFUF_WORDLISTS_DIR` point at `/opt/wordlists` in the image.
 When running locally (no Docker), the same files are at `./wordlists/`.
 
 ## Image footprint and licenses
 
-The 4 bundled wordlists are curated in-house for ARTEX (not redistributed
-third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
+The 4 small wordlists are curated in-house for ARTEX and licensed under
+**AGPL-3.0** (same as ARTEX):
 
 | File | Entries | Size (bytes) | License | Source |
 |---|---:|---:|---|---|
@@ -27,19 +30,29 @@ third-party files) and are licensed under **AGPL-3.0** (same as ARTEX):
 | `params.txt` | 949 | 9,641 | AGPL-3.0 | ARTEX curated |
 | **Wordlists subtotal** | **2,757** | **26,013** | | |
 
+Three additional SecLists files are bundled in the worker image so deep passes
+do not depend on network downloads or host-side binds. They are from pinned
+SecLists commit `081acf4308a0822a92d90fbb044f8393985f00ee`, under the MIT
+license in [LICENSE-SecLists](LICENSE-SecLists):
+
+| File | Entries | SHA-256 |
+|---|---:|---|
+| `fuzz-Bo0oM.txt` | 4,842 | `fab581f84330915e9c10770a35d6d0853d1247ce80670243e3a7475e537dc33b` |
+| `raft-large-directories.txt` | 62,281 | `a85795c71df1269772054dfc13edda2fc80edaf24d59abcd98c8a62dd76d4820` |
+| `raft-large-files.txt` | 37,050 | `b60bbf6c71a3b213061e23a0c4e98ba63e43dcb7e2de24307cb216a2c3d9771d` |
+
 The list files hold entries only, with no comment header: ffuf reads every line,
 including a `#` line, as a word to try.
 
-`Dockerfile` (`COPY wordlists/ /opt/wordlists/`) also copies `fetch-seclists.sh`
-(~17 KB, AGPL-3.0) and this `README.md` (~7 KB, AGPL-3.0); `.dockerignore`
-excludes `.cache/`, `upstream/`, and `seclists/`. Total added to the Docker
-image is **~50 KB** (26,013 bytes of wordlists).
+`Dockerfile` and `Dockerfile.worker` copy `wordlists/` to `/opt/wordlists/`;
+`.dockerignore` excludes `.cache/`, `upstream/`, and `seclists/`. The three
+SecLists files add about 1.1 MB to the image.
 
 ### On-demand upstream licenses (`fetch-seclists.sh`)
 
-None of the upstream community lists are bundled in the repository, release
-zips, or Docker image; `fetch-seclists.sh` downloads them on demand into
-git-ignored / `.dockerignore`-excluded scratch space:
+Apart from the three pinned SecLists files above, optional community lists
+remain on demand: `fetch-seclists.sh` downloads them into git-ignored /
+`.dockerignore`-excluded scratch space:
 
 | Upstream | License |
 |---|---|
@@ -80,6 +93,33 @@ ffuf -u "https://target/page?FUZZ=test" -w /opt/wordlists/params.txt \
 
 Always ingest with `ingest_scan_output` (`ffuf-json`) instead of pasting raw
 output, and respect the task's noise profile (`-rate`/`-t` flags from the prompt).
+
+## Contextual deep passes
+
+Run the bundled `common.txt` first, then `fuzz-Bo0oM.txt` as an additional
+check on each eligible authorized web origin. A 404 on `/` does not disqualify
+an origin: a reachable web service can have useful nested paths. Calibrate
+wildcard/soft-404 responses before interpreting hits. Run
+`raft-large-directories.txt` at an eligible origin root and at high-interest
+directories observed in HTML, JS, redirects, robots, sitemaps, or earlier
+results. Deduplicate base URLs and record bases still pending when the request
+budget ends; an incomplete pass is not evidence that the surface is empty.
+The list contains 62,281 entries, so at 5 requests/s it takes about 3.5 hours
+per base before network delays.
+
+```bash
+ffuf -u 'https://target/FUZZ' -w "$WORDLISTS_DIR/raft-large-directories.txt" \
+  -mc all -ac -rate 5 -t 2 -of json -o raft-dirs.json
+ffuf -u 'https://target/FUZZ' -w "$WORDLISTS_DIR/raft-large-files.txt" \
+  -mc all -ac -rate 5 -t 2 -of json -o raft-files.json
+ffuf -u 'https://target/FUZZ' -w "$WORDLISTS_DIR/fuzz-Bo0oM.txt" \
+  -mc all -ac -rate 5 -t 2 -of json -o bo0om.json
+```
+
+The rates above are examples: use the task's actual noise profile. Apply backup
+extensions only to a small set of file names observed on the target, or as a
+budgeted deep pass when there is evidence of backup files. `ffuf -e` expands
+every list entry, including file names that already end in an extension.
 
 ## Community tiers on demand (`fetch-seclists.sh`)
 
