@@ -16,17 +16,41 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
 
 Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, urllib.request, urllib.parse, base64, hashlib, time, threading
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 UA = "Mozilla/5.0 (spa-api-recon)"
+_fetch_lock = threading.Lock()
+_last_fetch = 0.0
+_rate = 2.0
+_allowed_origin = ""
+_response_headers = {}
+MAX_BODY = 8 * 1024 * 1024
+
+class ScopedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if origin_of(newurl) != _allowed_origin:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 def fetch(url, binary=False):
+    global _last_fetch
+    if origin_of(url) != _allowed_origin:
+        return "", 0
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, context=CTX, timeout=25) as r:
-            data = r.read()
+        with _fetch_lock:
+            delay = max(0, 1 / _rate - (time.monotonic() - _last_fetch))
+            if delay: time.sleep(delay)
+            _last_fetch = time.monotonic()
+        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=CTX), ScopedRedirect())
+        with opener.open(req, timeout=25) as r:
+            if origin_of(r.url) != _allowed_origin: return "", 0
+            _response_headers[url] = dict(r.headers.items())
+            data = r.read(MAX_BODY + 1)
+            if len(data) > MAX_BODY: return "", 0
             return (data if binary else data.decode("utf-8", "ignore")), r.status
     except Exception as e:
         code = getattr(e, "code", 0)
@@ -34,7 +58,78 @@ def fetch(url, binary=False):
 
 def origin_of(u):
     p = urllib.parse.urlparse(u)
-    return f"{p.scheme}://{p.netloc}"
+    return f"{p.scheme.lower()}://{p.netloc.lower()}"
+
+class HTMLScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = set()
+        self.imports = {}
+        self._importmap = False
+        self._map_text = []
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script":
+            if attrs.get("src"): self.urls.add(attrs["src"])
+            self._importmap = attrs.get("type") == "importmap"
+            self._map_text = []
+        if tag == "link" and attrs.get("href"):
+            rel = attrs.get("rel", "").lower().split()
+            if "modulepreload" in rel or ("preload" in rel and attrs.get("as") == "script"):
+                self.urls.add(attrs["href"])
+    def handle_data(self, data):
+        if self._importmap: self._map_text.append(data)
+    def handle_endtag(self, tag):
+        if tag == "script" and self._importmap:
+            try:
+                raw = json.loads("".join(self._map_text)).get("imports", {})
+                self.imports.update({k: v for k, v in raw.items() if isinstance(v, str)})
+            except (ValueError, AttributeError): pass
+            self._importmap = False
+
+IMPORT_RE = re.compile(r'''(?:\bimport\s*(?:\(|[^;]*?\bfrom\s*)|\bexport\s+[^;]*?\bfrom\s*)["'`]([^"'`]+)["'`]''')
+MAP_RE = re.compile(r'''(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL=([^\s*]+)''')
+
+def imported_js(base, text, importmap):
+    out = set()
+    for spec in IMPORT_RE.findall(text):
+        spec = importmap.get(spec, spec)
+        if spec.startswith(("/", "./", "../", "http://", "https://")):
+            u = urllib.parse.urljoin(base, spec)
+            if origin_of(u) == _allowed_origin: out.add(u)
+    return out
+
+def source_map_text(base, text):
+    matches = MAP_RE.findall(text)
+    headers = {k.lower(): v for k, v in _response_headers.get(base, {}).items()}
+    ref = (headers.get('sourcemap') or headers.get('x-sourcemap') or
+           (matches[-1] if matches else ''))
+    if not ref and os.environ.get('ARTEX_RECON_PROBE_SIBLING_MAPS') == '1':
+        parsed = urllib.parse.urlsplit(base)
+        ref = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path + '.map', '', ''))
+    if not ref: return []
+    ref = ref.strip('"\'')
+    try:
+        if ref.startswith("data:application/json"):
+            head, payload = ref.split(",", 1)
+            raw = base64.b64decode(payload) if ";base64" in head else urllib.parse.unquote_to_bytes(payload)
+        else:
+            u = urllib.parse.urljoin(base, ref)
+            if origin_of(u) != _allowed_origin: return []
+            raw, status = fetch(u, binary=True)
+            if status != 200: return []
+        if len(raw) > MAX_BODY: return []
+        doc = json.loads(raw)
+    except (ValueError, TypeError, base64.binascii.Error):
+        return []
+    def contents(node):
+        if not isinstance(node, dict): return
+        if node.get("version") == 3:
+            for body in node.get("sourcesContent", []) or []:
+                if isinstance(body, str) and len(body) <= MAX_BODY: yield body
+        for section in node.get("sections", []) or []:
+            if isinstance(section, dict): yield from contents(section.get("map"))
+    return list(contents(doc))
 
 # ---- chunk manifest parsing -------------------------------------------------
 def matched_block(s, end_brace_idx):
@@ -85,7 +180,7 @@ def chunk_urls(base, js_text):
 
 # ---- endpoint / route extraction -------------------------------------------
 API_HINT = re.compile(r'/(?:api|rest|service|services|gateway|graphql|v\d|web|admin|backend|open)\b', re.I)
-ASSET_EXT = re.compile(r'\.(js|css|png|jpe?g|svg|gif|woff2?|ttf|ico|map|json|mp4|webp)(\?|$)', re.I)
+ASSET_EXT = re.compile(r'\.(js|css|png|jpe?g|svg|gif|woff2?|ttf|ico|map|mp4|webp)(\?|$)', re.I)
 
 def extract_endpoints(js_text):
     paths = set()
@@ -95,6 +190,14 @@ def extract_endpoints(js_text):
     # concatenation heads:  "/api/x/" + var
     for m in re.findall(r'''["'](/[A-Za-z0-9_\-./]+/)["']\s*\+''', js_text):
         paths.add(m)
+    # Simple call-site reconstruction: const prefix="/api"; fetch(prefix+"/users").
+    constants = dict(re.findall(r'''\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["'`]([^"'`]{1,300})["'`]''', js_text))
+    call = re.compile(r'''\b(?:fetch|axios\.(?:get|post|put|patch|delete)|request)\s*\(\s*((?:[A-Za-z_$][\w$]*|["'`][^"'`]{1,300}["'`])(?:\s*\+\s*(?:[A-Za-z_$][\w$]*|["'`][^"'`]{1,300}["'`]))*)''')
+    for m in call.finditer(js_text):
+        parts = re.findall(r'''["'`]([^"'`]{0,300})["'`]|\b([A-Za-z_$][\w$]*)\b''', m.group(1))
+        value = ''.join(lit if lit else constants.get(var, '{param}') for lit, var in parts)
+        value = re.sub(r'\$\{[^{}]+\}', '{param}', value)
+        if value.startswith('/'): paths.add(value)
     api, other = set(), set()
     for p in paths:
         if ASSET_EXT.search(p): continue
@@ -112,10 +215,14 @@ def extract_routes(js_text):
 
 # ---- main -------------------------------------------------------------------
 def main():
+    global _allowed_origin, _rate
     if len(sys.argv) < 3:
         print("usage: harvest_static.py <BASE_URL> <OUTDIR>"); sys.exit(1)
     base, outdir = sys.argv[1], sys.argv[2]
     if not base.startswith("http"): base = "https://" + base
+    _allowed_origin = origin_of(base)
+    _rate = float(os.environ.get('ARTEX_RECON_RATE', '2'))
+    if _rate <= 0: raise ValueError('ARTEX_RECON_RATE must be positive')
     jsdir = os.path.join(outdir, "js"); os.makedirs(jsdir, exist_ok=True)
 
     print(f"[*] entry: {base}")
@@ -124,8 +231,11 @@ def main():
     origin = origin_of(base)
 
     # initial scripts from HTML
-    srcs = set(re.findall(r'<script[^>]+src="([^"]+\.js[^"]*)"', html))
-    srcs |= set(re.findall(r'(?:src|href)="([^"]*\.js)"', html))
+    page = HTMLScripts(); page.feed(html)
+    srcs = page.urls
+    link_header = next((v for k, v in _response_headers.get(base, {}).items() if k.lower() == 'link'), '')
+    for ref in re.findall(r'<([^>]+)>\s*;\s*rel\s*=\s*"?(?:modulepreload|preload)', link_header, re.I):
+        srcs.add(ref)
     seed = set()
     for s in srcs:
         seed.add(s if s.startswith("http") else urllib.parse.urljoin(base, s))
@@ -133,20 +243,23 @@ def main():
 
     have = {}  # url -> local path
     def dl(url):
+        if origin_of(url) != _allowed_origin: return None
         fn = os.path.basename(urllib.parse.urlparse(url).path)
-        if not fn.endswith(".js"): return None
-        lp = os.path.join(jsdir, fn)
+        if not fn.endswith((".js", ".mjs")): fn = (fn or "module") + ".js"
+        safe = re.sub(r'[^A-Za-z0-9_.-]', '_', fn)
+        lp = os.path.join(jsdir, safe + '-' + hashlib.sha256(url.encode()).hexdigest()[:10] + '.js')
         if url in have: return have[url]
         data, st = fetch(url, binary=True)
         if st == 200 and data and not data[:15].lstrip().startswith(b"<"):
             open(lp, "wb").write(data); have[url] = lp; return lp
         return None
 
-    with ThreadPoolExecutor(max_workers=20) as ex:
+    with ThreadPoolExecutor(max_workers=2) as ex:
         list(ex.map(dl, seed))
 
     # iteratively expand via chunk manifests (chunks reference more chunks)
     seen_urls = set(have.keys()); frontier = list(have.values())
+    map_texts = []
     rounds = 0
     while frontier and rounds < 6:
         rounds += 1
@@ -156,11 +269,15 @@ def main():
             except: continue
             for cu in chunk_urls(base, txt):
                 if cu not in seen_urls: new_urls.add(cu)
+            parent = next((u for u, p in have.items() if p == lp), base)
+            for imported in imported_js(parent, txt, page.imports):
+                if imported not in seen_urls: new_urls.add(imported)
+            map_texts.extend(source_map_text(parent, txt))
         seen_urls |= new_urls
         if not new_urls: break
         print(f"[*] round {rounds}: {len(new_urls)} new chunk urls from manifest")
         before = set(have.values())
-        with ThreadPoolExecutor(max_workers=24) as ex:
+        with ThreadPoolExecutor(max_workers=2) as ex:
             list(ex.map(dl, new_urls))
         frontier = [p for p in have.values() if p not in before]
 
@@ -171,7 +288,7 @@ def main():
         except: pass
     missing = [u for u in all_manifest if u not in have]
     if missing:
-        with ThreadPoolExecutor(max_workers=24) as ex:
+        with ThreadPoolExecutor(max_workers=2) as ex:
             list(ex.map(dl, missing))
         still = [u for u in all_manifest if u not in have]
         print(f"[*] manifest chunks: {len(all_manifest)} | downloaded {len(have)} | "
@@ -184,6 +301,9 @@ def main():
     for lp in have.values():
         try: txt = open(lp, encoding="utf-8", errors="ignore").read()
         except: continue
+        a, o = extract_endpoints(txt); api |= a; other |= o
+        routes |= extract_routes(txt)
+    for txt in map_texts:
         a, o = extract_endpoints(txt); api |= a; other |= o
         routes |= extract_routes(txt)
 
