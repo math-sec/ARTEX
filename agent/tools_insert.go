@@ -407,7 +407,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				t.anchorOwner(id)
 				// Auto-completion is triggered only for an asset that was actually
 				// written: a gated or failed item must not be resolved or probed.
-				t.triggerEnrichment(ctx, typ, id, item)
+				if ctx.Value(passiveAssetContextKey{}) != true {
+					t.triggerEnrichment(ctx, typ, id, item)
+				}
 				if taskID > 0 {
 					var sourceNodeID *int64
 					if t.ownerNode > 0 {
@@ -763,6 +765,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// bbot output by path: in-scope assets via insert_assets, the rest as
 		// third_party_intel facts (never auto-scoped).
 		t.ingestBbot(),
+		// Fixed passive providers: cached SNI feeds, crt.name and AgniOps.
+		t.passiveSources(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts

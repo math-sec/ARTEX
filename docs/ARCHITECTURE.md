@@ -74,6 +74,15 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
    `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
 
+The worker's `query_passive_sources` domain tool runs on the panel against fixed
+third-party endpoints (crt.name, AgniOps, Kaeferjaeger), rather than through a
+target sandbox. It requires a registrable apex represented in non-auto task
+scope, filters every observed host against that declared scope, and suppresses
+automatic DNS/HTTP enrichment when inserting passive assets. The data directory
+holds full SNI snapshots (3 GiB cap, publisher SHA-256, atomic replacement),
+per-apex SNI matches, and 24-hour API-response caches. Provider failures are
+recorded; an older snapshot is retained as stale evidence.
+
 ### Traffic retention
 
 Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
