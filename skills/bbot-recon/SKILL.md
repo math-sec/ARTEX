@@ -62,6 +62,17 @@ rate control).
 
 ## Recipes
 
+For a task with a declared registrable apex, call `query_passive_sources`
+with that apex as part of the passive hostname sweep. This panel-side tool
+queries `crt.name` and AgniOps, and searches the cached Kaeferjaeger SNI
+certificate feeds (Amazon, DigitalOcean, Google, Microsoft, Oracle). Its SNI
+snapshots are checked against the publisher's SHA-256 at most daily, retained
+on update failure, and capped at 3 GiB. It adds only names covered by the
+task's declared domain scope; IPs from shared cloud certificates are evidence,
+not automatically authorized assets. Review provider status and failures before
+concluding the passive sweep. This complements BBOT's certificate modules;
+the returned data is not a BBOT event.
+
 Common tail for every run: `-om json,txt -o bbot-output -n <intent-name> -y --no-deps`.
 Run bbot from your working directory (this intent's work directory, the
 default CWD) and keep `-o` relative: the output must land inside that
@@ -72,7 +83,9 @@ program's egress allowlist. One scan per intent, named after it
 (`passive-subdoms`, `takeover`, `params`).
 
 0. Sanity first: `bbot --version && bbot -l | head -40` (the table lists each
-   module's Needs-API-Key and flags; trust it over memory).
+   module's Needs-API-Key and flags; trust it over memory). If the worker image
+   does not provide BBOT, record its modules as unavailable for that run;
+   `query_passive_sources` remains independent and should still run.
 1. Passive subdomain sweep (P):
    `bbot -s example.com -m crt,crt_db,certspotter,dnsdumpster,hackertarget,anubisdb,rapiddns,subdomaincenter,urlscan -n passive-subdoms`
 2. Archived URLs (P): `bbot -s example.com -m wayback -n wayback-urls`

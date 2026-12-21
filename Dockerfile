@@ -210,7 +210,7 @@ RUN set -eux; \
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=tools /opt/sqlmap /opt/sqlmap
 COPY --from=tools /opt/nuclei-templates /opt/nuclei-templates
-# Bundled ffuf wordlists (curated, offline-first): the agent gets a working
+# Bundled ffuf wordlists (curated plus pinned SecLists, offline-first): the agent gets a working
 # -w path with no download at runtime, which would fail under an egress
 # allowlist. Same files as ./wordlists/ in the checkout and release zips.
 COPY wordlists/ /opt/wordlists/
@@ -239,6 +239,9 @@ RUN set -eux; \
     test -f /opt/wordlists/api.txt; \
     test -f /opt/wordlists/subdomains.txt; \
     test -f /opt/wordlists/params.txt; \
+    test -f /opt/wordlists/fuzz-Bo0oM.txt; \
+    test -f /opt/wordlists/raft-large-directories.txt; \
+    test -f /opt/wordlists/raft-large-files.txt; \
     wc -l /opt/wordlists/*.txt
 
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0

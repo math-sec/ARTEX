@@ -85,7 +85,7 @@ Recon may only be declared complete when all of the following hold:
 
 | Gate | When | Reference script → OUTDIR copy | Commonly required edits |
 |---|---|---|---|
-| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/cookie when the manifest/dialect does not match |
+| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | Adjust endpoint dialect, webpack/Vite `publicPath`, or MPA exclude/cookie when the default does not fit; static JS acquisition also follows imports and declared source maps within the entry origin |
 | **B (runtime)** | After Phase 2, before running depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Cookie/localStorage keys, neutralized success values, stubs, login regex, API prefix, hash/history routing |
 
 **Mandatory SPA ordering** (not swappable; phase numbers take precedence over "explore first, script later"):
@@ -163,7 +163,16 @@ Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraint
 python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
 ```
 
-harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
+harvest: parse HTML scripts and module preloads → webpack/Vite manifests and
+literal JS imports → download lazy chunks → read embedded source-map originals
+→ produce `js/`, `api_static.txt`, `paths_other.txt`, `routes.txt`, `chunkmap.txt`.
+It follows only the entry origin, including redirect hops, and limits each
+response to 8 MiB. The default fetch rate is 2 requests/s; set
+`ARTEX_RECON_RATE` only to a value allowed by the task's noise profile. External
+CDN origins require a separate authorized harvest. Source maps and imports may
+yield more paths but do not establish that an endpoint responds. When there is
+evidence of missing map annotations and the request budget permits, set
+`ARTEX_RECON_PROBE_SIBLING_MAPS=1` for an extra `.map` probe per downloaded JS.
 
 ```bash
 wc -l OUTDIR/api_static.txt OUTDIR/routes.txt
