@@ -5,7 +5,9 @@ ARTEX is a self-hosted, LLM-driven penetration-testing platform. This fork aims 
 ## Durable boundaries
 
 - Preserve authorized scope, approval gates, evidence, recorded assets, facts, negative observations, and worker traces. Do not turn an untested direction into a negative conclusion or discard intermediate discoveries to simplify a flow. Follow `SECURITY.md` for authorized testing and private reporting.
+- Every change must preserve existing expected behavior, accepted inputs, output formats, and information already produced. Add broader results without removing or replacing existing results or capabilities. Treat any lost result or changed input/output contract as a regression to fix before committing.
 - Obtain the owner's approval before **any repository change**. Read-only investigation may prepare a proposal; no specialist approves changes on the owner's behalf.
+- Commit approved changes directly to `main`. Do not create development branches or worktrees unless the owner explicitly requests one.
 - If a requirement cannot be met, report the blocker and options. Never silently replace the requested goal with another feature, a helper script, or a narrower success criterion.
 - Treat a claimed improvement as a hypothesis until compared with the unchanged baseline under recorded conditions. If no baseline exists, create one as the first experiment. Measure each stage separately: asset discovery -> surface discovery -> security-context retention -> attack-vector generation -> test selection -> execution and signal observation -> candidate generation -> verification -> reporting and evidence retention. Distinguish unverified, reproduced, confirmed, and disproved candidates. Record denominators, deduplication, evidence, runtime, and LLM/tool cost when available. One stochastic run is an observation, not proof of a general gain.
 - Do not edit published database migrations; add a forward migration. Keep security, concurrency, and database changes focused and independently reviewable (`CONTRIBUTING.md`, `docs/ARCHITECTURE.md`).
@@ -26,7 +28,7 @@ Instrumentation to localize a gap is a valid experiment, but is not evidence of 
 
 1. Establish what is known about the outcome differential and trace the relevant execution path. Localize the earliest supported funnel-stage gap before choosing a solution. When no concrete failure exists, begin with a bounded differential capability audit. An initial broad audit is acceptable; subsequent investigations should focus on the remaining decision-changing uncertainty. Independent, read-only questions may run in parallel.
 2. State the original request, proposed behavior, affected files, primary and guardrail metrics, acceptance and rejection criteria, baseline, risks, and rollback. Obtain the owner's approval before editing.
-3. Implement on an isolated branch or worktree. Assign one writer per file; do not have agents edit the same files concurrently.
+3. Implement on `main` after approval. Assign one writer per file; do not have agents edit the same files concurrently.
 4. Review the diff against the **original request and approved proposal**. Run focused tests, then the relevant verifier/CI checks. Compare product outcomes with the baseline when claiming efficacy.
 5. Report changed files, evidence and test commands/results, baseline comparison, unmet requirements, and decisions still needed.
 

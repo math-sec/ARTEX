@@ -27,7 +27,10 @@ _last_fetch = 0.0
 _rate = 2.0
 _allowed_origin = ""
 _response_headers = {}
+_final_urls = {}
 MAX_BODY = 8 * 1024 * 1024
+MAX_HTML_PAGES = 16
+MAX_EXPANSION_ROUNDS = 32
 
 class ScopedRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -49,6 +52,8 @@ def fetch(url, binary=False):
         with opener.open(req, timeout=25) as r:
             if origin_of(r.url) != _allowed_origin: return "", 0
             _response_headers[url] = dict(r.headers.items())
+            _response_headers[r.url] = _response_headers[url]
+            _final_urls[url] = r.url
             data = r.read(MAX_BODY + 1)
             if len(data) > MAX_BODY: return "", 0
             return (data if binary else data.decode("utf-8", "ignore")), r.status
@@ -101,20 +106,35 @@ class HTMLScripts(HTMLParser):
         super().__init__()
         self.urls = set()
         self.imports = {}
+        self.base_href = None
+        self.pages = set()
+        self.manifests = set()
         self._importmap = False
         self._map_text = []
+        self._inline_script = False
+        self._inline_text = []
+        self.inline = []
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "base" and attrs.get("href") and self.base_href is None:
+            self.base_href = attrs["href"]
+        if tag == "a" and attrs.get("href"):
+            self.pages.add(attrs["href"])
         if tag == "script":
             if attrs.get("src"): self.urls.add(attrs["src"])
             self._importmap = attrs.get("type") == "importmap"
             self._map_text = []
+            self._inline_script = not attrs.get("src") and attrs.get("type", "") in ("", "module", "text/javascript", "application/javascript")
+            self._inline_text = []
         if tag == "link" and attrs.get("href"):
             rel = attrs.get("rel", "").lower().split()
             if "modulepreload" in rel or ("preload" in rel and attrs.get("as") == "script"):
                 self.urls.add(attrs["href"])
+            if "manifest" in rel or "asset-manifest" in attrs["href"] or "precache-manifest" in attrs["href"]:
+                self.manifests.add(attrs["href"])
     def handle_data(self, data):
         if self._importmap: self._map_text.append(data)
+        elif self._inline_script: self._inline_text.append(data)
     def handle_endtag(self, tag):
         if tag == "script" and self._importmap:
             try:
@@ -122,17 +142,95 @@ class HTMLScripts(HTMLParser):
                 self.imports.update({k: v for k, v in raw.items() if isinstance(v, str)})
             except (ValueError, AttributeError): pass
             self._importmap = False
+        if tag == "script":
+            if self._inline_script: self.inline.append(''.join(self._inline_text))
+            self._inline_script = False
 
-IMPORT_RE = re.compile(r'''(?:\bimport\s*(?:\(|[^;]*?\bfrom\s*)|\bexport\s+[^;]*?\bfrom\s*)["'`]([^"'`]+)["'`]''')
+IMPORT_RE = re.compile(r'''(?:\bimport\s*(?:\(\s*|[^;"'`]*?\bfrom\s*|(?=["'`]))|\bexport\s+[^;]*?\bfrom\s*|\brequire\s*\(\s*|\bimportScripts\s*\(\s*|\bnew\s+(?:Shared)?Worker\s*\(\s*)["'`]([^"'`]+)["'`]''')
+LEGACY_IMPORT_RE = re.compile(r'''(?:\bimport\s*(?:\(|[^;]*?\bfrom\s*)|\bexport\s+[^;]*?\bfrom\s*)["'`]([^"'`]+)["'`]''')
 MAP_RE = re.compile(r'''(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL=([^\s*]+)''')
 
-def imported_js(base, text, importmap):
+def js_code_mask(text):
+    """Mark token starts in code, avoiding imports quoted in comments or strings."""
+    mask = bytearray(b'\x01' * len(text))
+    i = 0
+    while i < len(text):
+        if text.startswith('//', i):
+            end = text.find('\n', i)
+            if end < 0: end = len(text)
+        elif text.startswith('/*', i):
+            close = text.find('*/', i + 2)
+            end = len(text) if close < 0 else close + 2
+        elif text[i] in ('"', "'", '`'):
+            quote = text[i]; end = i + 1
+            while end < len(text):
+                if text[end] == '\\': end += 2; continue
+                if text[end] == quote:
+                    end += 1; break
+                end += 1
+        else:
+            i += 1; continue
+        mask[i:end] = b'\x00' * (end - i)
+        i = end
+    return mask
+
+def imported_js(base, text, importmap, legacy_base=None, legacy_importmap=None):
     out = set()
-    for spec in IMPORT_RE.findall(text):
-        spec = importmap.get(spec, spec)
+    code = js_code_mask(text)
+    specs = [match.group(1) for match in IMPORT_RE.finditer(text) if code[match.start()]]
+    for call in re.finditer(r'\bimportScripts\s*\(([^)]{0,2000})\)', text):
+        if code[call.start()]:
+            specs.extend(re.findall(r'''["']([^"']+)["']''', call.group(1)))
+    for spec in specs:
+        if spec in importmap:
+            spec = importmap[spec]
+        else:
+            prefix = next((k for k in sorted(importmap, key=len, reverse=True)
+                           if k.endswith('/') and spec.startswith(k)), None)
+            if prefix:
+                spec = importmap[prefix] + spec[len(prefix):]
         if spec.startswith(("/", "./", "../", "http://", "https://")):
             u = urllib.parse.urljoin(base, spec)
             if origin_of(u) == _allowed_origin: out.add(u)
+    # Preserve every reference accepted by the earlier parser, including its
+    # handling of comments and extensionless paths.
+    for spec in LEGACY_IMPORT_RE.findall(text):
+        spec = (legacy_importmap if legacy_importmap is not None else importmap).get(spec, spec)
+        if spec.startswith(("/", "./", "../", "http://", "https://")):
+            u = urllib.parse.urljoin(legacy_base or base, spec)
+            if origin_of(u) == _allowed_origin: out.add(u)
+    return out
+
+def is_js_reference(url):
+    path = urllib.parse.urlsplit(url).path.lower()
+    return path.endswith(('.js', '.mjs', '.cjs')) or not os.path.splitext(path)[1]
+
+def manifest_js_urls(base, body):
+    """Read JS names from an explicitly linked manifest; never guess manifest URLs."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        # Precache manifests are JavaScript; only collect quoted JS assets.
+        values = re.findall(r'''["']([^"']+\.(?:m?js|cjs)(?:\?[^"']*)?)["']''', body)
+    else:
+        def strings(node):
+            if isinstance(node, str): yield node
+            elif isinstance(node, list):
+                for item in node: yield from strings(item)
+            elif isinstance(node, dict):
+                for item in node.values(): yield from strings(item)
+        values = strings(doc)
+    out = set()
+    next_build_manifest = bool(re.search(r'/_next/static/[^/]+/_buildManifest\.js$',
+                                         urllib.parse.urlsplit(base).path))
+    for value in values:
+        if not isinstance(value, str) or not re.search(r'\.(?:m?js|cjs)(?:\?|$)', value, re.I):
+            continue
+        if next_build_manifest and value.startswith('static/'):
+            url = urllib.parse.urljoin(origin_of(base) + '/_next/', value)
+        else:
+            url = urllib.parse.urljoin(base, value)
+        if origin_of(url) == _allowed_origin: out.add(url)
     return out
 
 def source_map_text(base, text):
@@ -149,11 +247,13 @@ def source_map_text(base, text):
         if ref.startswith("data:application/json"):
             head, payload = ref.split(",", 1)
             raw = base64.b64decode(payload) if ";base64" in head else urllib.parse.unquote_to_bytes(payload)
+            map_url = base
         else:
             u = urllib.parse.urljoin(base, ref)
             if origin_of(u) != _allowed_origin: return []
             raw, status = fetch(u, binary=True)
             if status != 200: return []
+            map_url = _final_urls.get(u, u)
         if len(raw) > MAX_BODY: return []
         doc = json.loads(raw)
     except (ValueError, TypeError, base64.binascii.Error):
@@ -161,8 +261,19 @@ def source_map_text(base, text):
     def contents(node):
         if not isinstance(node, dict): return
         if node.get("version") == 3:
-            for body in node.get("sourcesContent", []) or []:
-                if isinstance(body, str) and len(body) <= MAX_BODY: yield body
+            bodies = node.get("sourcesContent", []) or []
+            sources = node.get("sources", []) or []
+            for index in range(max(len(sources), len(bodies))):
+                source = sources[index] if index < len(sources) else None
+                body = bodies[index] if index < len(bodies) else None
+                if isinstance(body, str) and len(body) <= MAX_BODY:
+                    yield body
+                elif isinstance(source, str) and is_js_reference(source):
+                    source_root = node.get("sourceRoot") or ""
+                    source_url = urllib.parse.urljoin(map_url, source_root + source)
+                    if origin_of(source_url) == _allowed_origin:
+                        fetched, status = fetch(source_url)
+                        if status == 200: yield fetched
         for section in node.get("sections", []) or []:
             if isinstance(section, dict): yield from contents(section.get("map"))
     return list(contents(doc))
@@ -204,14 +315,33 @@ def chunk_urls(base, js_text):
         for cid, h in idmap.items():
             if cid == "__vite__":
                 fn = h  # already "assets/xx.js"
-                for pp in paths:
-                    out.add(urllib.parse.urljoin(origin + "/", fn))
+                parent_path = urllib.parse.urlsplit(base).path
+                relative = "../" + fn if "/assets/" in parent_path and fn.startswith("assets/") else fn
+                out.add(urllib.parse.urljoin(base, relative))
+                out.add(urllib.parse.urljoin(origin + "/", fn))
                 continue
             for pp in paths:
                 if pp.startswith("http"): bareorigin = ""; prefix = pp
                 else: bareorigin = origin; prefix = pp if pp.startswith("/") else "/"+pp
                 if not prefix.endswith("/"): prefix += "/"
                 out.add(f"{bareorigin}{prefix}{cid}.{h}.js")
+    # Common webpack form: u=id=>"js/"+({1:"name"}[id]||id)+"."+{1:"hash"}[id]+".js".
+    # The name map and prefix are part of the chunk filename, not its publicPath.
+    for block in re.findall(r'\.u\s*=\s*[^;]{0,4000}', js_text):
+        hash_maps = list(re.finditer(r'\{((?:\s*\d+\s*:\s*["\'][0-9a-fA-F]{6,32}["\']\s*,?)+)\}', block))
+        if not hash_maps: continue
+        hashes = dict(re.findall(r'(\d+)\s*:\s*["\']([0-9a-fA-F]{6,32})["\']', hash_maps[-1].group(1)))
+        before = block[:hash_maps[-1].start()]
+        name_maps = list(re.finditer(r'\{((?:\s*\d+\s*:\s*["\'][^"\']+["\']\s*,?)+)\}', before))
+        names = dict(re.findall(r'(\d+)\s*:\s*["\']([^"\']+)["\']', name_maps[-1].group(1))) if name_maps else {}
+        prefix_match = re.search(r'["\']([^"\']*/)["\']\s*\+', before)
+        filename_prefix = prefix_match.group(1) if prefix_match else ''
+        pub_match = re.search(r'(?:\.p|publicPath)\s*=\s*["\']([^"\']*)["\']', js_text)
+        public_path = pub_match.group(1) if pub_match else '/assets/'
+        for cid, digest in hashes.items():
+            filename = f"{filename_prefix}{names.get(cid, cid)}.{digest}.js"
+            url = urllib.parse.urljoin(urllib.parse.urljoin(origin + '/', public_path), filename)
+            if origin_of(url) == _allowed_origin: out.add(url)
     return out
 
 # ---- endpoint / route extraction -------------------------------------------
@@ -267,15 +397,57 @@ def main():
         fh.write(html)
     origin = origin_of(base)
 
-    # initial scripts from HTML
-    page = HTMLScripts(); page.feed(html)
-    srcs = page.urls
-    link_header = next((v for k, v in _response_headers.get(base, {}).items() if k.lower() == 'link'), '')
-    for ref in re.findall(r'<([^>]+)>\s*;\s*rel\s*=\s*"?(?:modulepreload|preload)', link_header, re.I):
-        srcs.add(ref)
-    seed = set()
-    for s in srcs:
-        seed.add(s if s.startswith("http") else urllib.parse.urljoin(base, s))
+    # Resolve references against the response URL and the document's <base>.
+    seed, manifest_refs, page_refs, importmap, inline_manifest = set(), set(), set(), {}, set()
+    def collect_page(request_url, body):
+        page = HTMLScripts(); page.feed(body)
+        document_url = _final_urls.get(request_url, request_url)
+        resolution_base = urllib.parse.urljoin(document_url, page.base_href or '')
+        for ref in page.urls:
+            url = urllib.parse.urljoin(resolution_base, ref)
+            if origin_of(url) == _allowed_origin:
+                seed.add(url)
+                # Next publishes its route-to-chunk table beside observed build chunks.
+                next_match = re.search(r'(/_next/static/[^/]+)/', urllib.parse.urlsplit(url).path)
+                if next_match:
+                    manifest_refs.add(urllib.parse.urljoin(url, next_match.group(1) + '/_buildManifest.js'))
+        for ref in page.manifests:
+            url = urllib.parse.urljoin(resolution_base, ref)
+            if origin_of(url) == _allowed_origin: manifest_refs.add(url)
+        for ref in page.pages:
+            url = urllib.parse.urljoin(resolution_base, ref)
+            if origin_of(url) == _allowed_origin and urllib.parse.urlsplit(url).path.lower().endswith(('.html', '.htm')):
+                page_refs.add(url)
+        for key, value in page.imports.items():
+            importmap.setdefault(key, urllib.parse.urljoin(resolution_base, value))
+        for script in page.inline:
+            seed.update(imported_js(resolution_base, script, page.imports))
+            inline_manifest.update(url for url in chunk_urls(resolution_base, script)
+                                   if origin_of(url) == _allowed_origin)
+            seed.update(inline_manifest)
+        link_header = next((v for k, v in _response_headers.get(request_url, {}).items() if k.lower() == 'link'), '')
+        for ref in re.findall(r'<([^>]+)>\s*;\s*rel\s*=\s*"?(?:modulepreload|preload)', link_header, re.I):
+            url = urllib.parse.urljoin(resolution_base, ref)
+            if origin_of(url) == _allowed_origin and is_js_reference(url): seed.add(url)
+
+    legacy_page = HTMLScripts(); legacy_page.feed(html)
+    collect_page(base, html)
+    for ref in legacy_page.urls:
+        seed.add(ref if ref.startswith('http') else urllib.parse.urljoin(base, ref))
+    legacy_link = next((v for k, v in _response_headers.get(base, {}).items() if k.lower() == 'link'), '')
+    for ref in re.findall(r'<([^>]+)>\s*;\s*rel\s*=\s*"?(?:modulepreload|preload)', legacy_link, re.I):
+        seed.add(ref if ref.startswith('http') else urllib.parse.urljoin(base, ref))
+    visited_pages = {_final_urls.get(base, base)}
+    while page_refs and len(visited_pages) < MAX_HTML_PAGES:
+        url = min(page_refs); page_refs.remove(url)
+        if url in visited_pages: continue
+        visited_pages.add(url)
+        body, st = fetch(url)
+        if st == 200: collect_page(url, body)
+    for url in sorted(manifest_refs):
+        body, st = fetch(url)
+        if st == 200:
+            seed |= manifest_js_urls(_final_urls.get(url, url), body)
     print(f"[*] {len(seed)} scripts referenced in HTML")
 
     have = {}  # url -> local path
@@ -288,45 +460,52 @@ def main():
             open(lp, "wb").write(data); have[url] = lp; return lp
         return None
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        list(ex.map(dl, seed))
-
-    # iteratively expand via chunk manifests (chunks reference more chunks)
-    seen_urls = set(have.keys()); frontier = list(have.values())
-    map_texts = []
+    # Expand every downloaded batch, including chunks recovered on the retry.
+    attempted, processed, pending = set(), set(), set(seed)
+    map_texts, all_manifest = [], set(inline_manifest)
     rounds = 0
-    while frontier and rounds < 6:
-        rounds += 1
-        new_urls = set()
-        for lp in frontier:
-            try: txt = open(lp, encoding="utf-8", errors="ignore").read()
-            except: continue
-            for cu in chunk_urls(base, txt):
-                if cu not in seen_urls: new_urls.add(cu)
-            parent = next((u for u, p in have.items() if p == lp), base)
-            for imported in imported_js(parent, txt, page.imports):
-                if imported not in seen_urls: new_urls.add(imported)
-            map_texts.extend(source_map_text(parent, txt))
-        seen_urls |= new_urls
-        if not new_urls: break
-        print(f"[*] round {rounds}: {len(new_urls)} new chunk urls from manifest")
-        before = set(have.values())
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            list(ex.map(dl, new_urls))
-        frontier = [p for p in have.values() if p not in before]
-
-    # retry-once any manifest chunk that 404'd (transient failures are real)
-    all_manifest = set()
-    for lp in list(have.values()):
-        try: all_manifest |= chunk_urls(base, open(lp, encoding="utf-8", errors="ignore").read())
-        except: pass
-    missing = [u for u in all_manifest if u not in have]
+    def expand():
+        nonlocal rounds
+        while pending and rounds < MAX_EXPANSION_ROUNDS:
+            rounds += 1
+            batch = sorted(pending - attempted)
+            pending.clear()
+            if not batch: break
+            attempted.update(batch)
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                list(ex.map(dl, batch))
+            new_urls = set()
+            for url, lp in list(have.items()):
+                if url in processed: continue
+                processed.add(url)
+                try: txt = open(lp, encoding="utf-8", errors="ignore").read()
+                except OSError: continue
+                parent = _final_urls.get(url, url)
+                chunks = chunk_urls(base, txt) | chunk_urls(parent, txt)
+                all_manifest.update(chunks)
+                new_urls.update(chunks)
+                if re.search(r'(?:asset|precache|build)[-_]?manifest',
+                             urllib.parse.urlsplit(parent).path, re.I):
+                    new_urls.update(manifest_js_urls(parent, txt))
+                new_urls.update(imported_js(parent, txt, importmap, url, legacy_page.imports))
+                map_texts.extend(source_map_text(url, txt))
+                if parent != url: map_texts.extend(source_map_text(parent, txt))
+            pending.update(new_urls - attempted)
+            if pending: print(f"[*] {len(pending)} new JS references")
+    expand()
+    missing = sorted(all_manifest - have.keys())
     if missing:
         with ThreadPoolExecutor(max_workers=2) as ex:
             list(ex.map(dl, missing))
-        still = [u for u in all_manifest if u not in have]
+        pending.update(set(have) - processed)
+        # Newly recovered chunks may themselves contain further references.
+        attempted.difference_update(pending)
+        expand()
+    if all_manifest:
         print(f"[*] manifest chunks: {len(all_manifest)} | downloaded {len(have)} | "
-              f"unreachable {len(still)} (CSS-only / undeployed)")
+              f"unreachable {len(all_manifest - have.keys())}")
+    if pending:
+        print(f"[!] JS expansion stopped after {MAX_EXPANSION_ROUNDS} rounds")
 
     print(f"[+] total JS downloaded: {len(have)}")
 
