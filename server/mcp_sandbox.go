@@ -135,7 +135,11 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 		return sandbox.MCPResponse{}, err
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
-	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	transportDomains, err := sandbox.PrepareRunnerScope(info.ScopeDomains, info.ScopeCIDRs)
+	if err != nil {
+		return sandbox.MCPResponse{}, err
+	}
+	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = transportDomains, info.ScopeCIDRs, info.DenyRules
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

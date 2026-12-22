@@ -57,6 +57,21 @@ func TestTaskMCPRefreshesScopeOnEveryRequest(t *testing.T) {
 	}
 }
 
+func TestTaskMCPCompactsTransportScope(t *testing.T) {
+	r := &testTaskMCPRunner{}
+	grants := []string{"example.test", "api.example.test", "=only.other.test"}
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17", ScopeDomains: grants})
+	client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000}
+	if _, err := client.request(ctx, sandbox.MCPRequest{Method: "list"}); err != nil {
+		t.Fatal(err)
+	}
+	got := r.requests[0].ScopeDomains
+	want := []string{"example.test", "=only.other.test"}
+	if !reflect.DeepEqual(got, want) || len(grants) != 3 {
+		t.Fatalf("MCP transport scope=%v, source=%v", got, grants)
+	}
+}
+
 func (r *testTaskMCPRunner) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	panic("MCP must not use Bash exec")
 }

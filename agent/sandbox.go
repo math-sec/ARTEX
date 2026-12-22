@@ -210,6 +210,10 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		}
 		return sandbox.ExecResponse{}, err
 	}
+	transportDomains, err := sandbox.PrepareRunnerScope(info.ScopeDomains, info.ScopeCIDRs)
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
 	meta := bashSandboxExecMetaFrom(ctx)
 	capCfg := sandboxCapture(ex)
 	if capCfg != nil && meta.callToken != "" {
@@ -221,7 +225,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Workdir:      containerWorkdir(info.TaskDir, workingDir),
 		TimeoutMS:    timeoutMS,
 		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
+		ScopeDomains: transportDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      capCfg,
