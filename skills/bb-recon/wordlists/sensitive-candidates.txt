@@ -1,0 +1,8 @@
+.env
+config.json
+config.json.bak
+backup.zip
+backup.sql
+db.sql
+actuator/env
+debug/vars

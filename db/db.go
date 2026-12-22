@@ -442,10 +442,29 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":       {"pentest", "worker"},
-	"android-surface": {"pentest", "worker"},
-	"android-device":  {"pentest", "worker"},
-	"greybox-source":  {"pentest", "worker"},
+	"api-recon":           {"pentest", "worker"},
+	"android-surface":     {"pentest", "worker"},
+	"android-device":      {"pentest", "worker"},
+	"greybox-source":      {"pentest", "worker"},
+	"bb-recon":            {"pentest", "worker"},
+	"hunt-auth-flow":      {"pentest", "worker"},
+	"hunt-business-logic": {"pentest", "worker"},
+	"hunt-cors":           {"pentest", "worker"},
+	"hunt-csrf":           {"pentest", "worker"},
+	"hunt-file-upload":    {"pentest", "worker"},
+	"hunt-graphql":        {"pentest", "worker"},
+	"hunt-idor":           {"pentest", "worker"},
+	"hunt-jwt-crypto":     {"pentest", "worker"},
+	"hunt-oauth":          {"pentest", "worker"},
+	"hunt-open-redirect":  {"pentest", "worker"},
+	"hunt-path-traversal": {"pentest", "worker"},
+	"hunt-race-condition": {"pentest", "worker"},
+	"hunt-rce":            {"pentest", "worker"},
+	"hunt-sqli":           {"pentest", "worker"},
+	"hunt-ssrf":           {"pentest", "worker"},
+	"hunt-ssti":           {"pentest", "worker"},
+	"hunt-xss":            {"pentest", "worker"},
+	"hunt-xxe":            {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
