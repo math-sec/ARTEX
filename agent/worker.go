@@ -611,6 +611,19 @@ func renderIntentTask(intent *db.Node) string {
 	return fmt.Sprintf("\n\n[The intent you claimed (your only job this time: do just this one, produce only facts, stop when done)]:\n%s\nIntent id: %d (pass it when writing back record_fact / report_finding)", string(intent.Payload), intent.ID)
 }
 
+// earlyWebReconGuidance is part of the worker's code-owned launch instruction,
+// rather than the editable prompt body: existing installations keep their saved
+// agent_prompts, and this guidance follows the intent on every new worker run.
+// A missing Skill tool must not send the worker toward an unavailable capability.
+func earlyWebReconGuidance(tools []actool.CoreTool) string {
+	for _, t := range tools {
+		if t.Name() == "Skill" {
+			return "\n\n[Early web reconnaissance]: For an initial, broad web assessment or an assigned web surface-discovery intent, first check the authorized scope and the task's recorded surface. If that same scope has no adequate asset/operation inventory and bb-recon is in the Skill list, call Skill with name=bb-recon before broad probing or vulnerability tests. Follow its scope, rate and partial-coverage gates; use api-recon for eligible SPA/API work. If the task already has a usable scoped inventory, resume from its evidence rather than repeating recon. For a narrow intent, non-web target, or unavailable bb-recon, stay within the assigned intent and record the missing surface or tool for the planner; do not widen scope to satisfy this guidance."
+		}
+	}
+	return ""
+}
+
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
 // launch USER message for AWARENESS ONLY. The framing is deliberately strong: the overview
 // must NOT widen the worker's job — it still does only its assigned intent. Its sole
@@ -799,6 +812,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += earlyWebReconGuidance(tools)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
