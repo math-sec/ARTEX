@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -624,6 +625,84 @@ func earlyWebReconGuidance(tools []actool.CoreTool) string {
 	return ""
 }
 
+// specialistSkillGuidance makes an explicit class named in the claimed intent
+// actionable. The global skill index names available procedures, but live GraphQL
+// intents have proceeded without loading hunt-graphql. Only visible skills with a
+// matching class cue are named; this never changes the worker's assigned scope.
+func specialistSkillGuidance(intent *db.Node, names []string, tools []actool.CoreTool) string {
+	if nodeSummary(intent) == "" || len(names) == 0 {
+		return ""
+	}
+	hasTool := false
+	for _, t := range tools {
+		if t.Name() == "Skill" {
+			hasTool = true
+			break
+		}
+	}
+	if !hasTool {
+		return ""
+	}
+	visible := make(map[string]bool, len(names))
+	for _, name := range names {
+		visible[name] = true
+	}
+	// Match whole words in the intent summary only. Anchored assets and prior facts
+	// may mention many vulnerabilities that this worker was not asked to test.
+	summary := normalizeSkillCue(nodeSummary(intent))
+	rules := []struct {
+		name string
+		cues []string
+	}{
+		{"hunt-graphql", []string{"graphql"}},
+		{"hunt-idor", []string{"idor", "bola", "bfla", "object authorization", "cross user", "cross tenant"}},
+		{"hunt-auth-flow", []string{"auth bypass", "authentication bypass", "login bypass", "mfa", "2fa", "password reset", "account recovery"}},
+		{"hunt-oauth", []string{"oauth", "oidc"}},
+		{"hunt-jwt-crypto", []string{"jwt", "alg none"}},
+		{"hunt-business-logic", []string{"business logic", "workflow abuse", "price manipulation"}},
+		{"hunt-cors", []string{"cors"}},
+		{"hunt-csrf", []string{"csrf"}},
+		{"hunt-file-upload", []string{"file upload", "upload bypass", "unrestricted upload"}},
+		{"hunt-open-redirect", []string{"open redirect"}},
+		{"hunt-path-traversal", []string{"path traversal", "lfi", "local file inclusion"}},
+		{"hunt-race-condition", []string{"race condition", "toctou"}},
+		{"hunt-rce", []string{"rce", "command injection", "remote code execution"}},
+		{"hunt-sqli", []string{"sqli", "sql injection"}},
+		{"hunt-ssrf", []string{"ssrf", "server side request forgery"}},
+		{"hunt-ssti", []string{"ssti", "template injection"}},
+		{"hunt-xss", []string{"xss", "cross site scripting"}},
+		{"hunt-xxe", []string{"xxe", "xml external entity"}},
+	}
+	var matched []string
+	for _, rule := range rules {
+		if !visible[rule.name] {
+			continue
+		}
+		for _, cue := range rule.cues {
+			if strings.Contains(summary, " "+cue+" ") {
+				matched = append(matched, rule.name)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return ""
+	}
+	return "\n\n[Specialist skill for this intent]: The assigned intent names these weakness classes: " + strings.Join(matched, ", ") + ". Before testing each listed class, first call Skill with its exact name (for example `Skill {\"name\": \"" + matched[0] + "\"}`) and follow that skill's procedure. Load only skills relevant to tests you actually perform; do not repeat a load in this run. This guidance does not broaden the assigned intent or authorized scope."
+}
+
+func normalizeSkillCue(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	return " " + strings.Join(strings.Fields(b.String()), " ") + " "
+}
+
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
 // launch USER message for AWARENESS ONLY. The framing is deliberately strong: the overview
 // must NOT widen the worker's job — it still does only its assigned intent. Its sole
@@ -813,6 +892,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
 	dynamicTail += earlyWebReconGuidance(tools)
+	dynamicTail += specialistSkillGuidance(intent, def.SkillNames, tools)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {

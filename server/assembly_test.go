@@ -78,10 +78,13 @@ func TestAssembleVisibleSkill(t *testing.T) {
 	t.Cleanup(func() { _ = pg.ToggleSkillVisibility(ag.ID, skillName, false) })
 
 	// after: the Skill meta-tool is packed in
-	extra, _, cleanup = agent.ToolAugment()(context.Background(), "planner")
+	extra, def, cleanup := agent.ToolAugment()(context.Background(), "planner")
 	defer cleanup()
 	if !hasSkillTool(extra) {
 		t.Fatalf("expected the Skill meta-tool after making the skill visible")
+	}
+	if len(def.SkillNames) != 1 || def.SkillNames[0] != skillName {
+		t.Fatalf("visible skill names = %v, want [%s]", def.SkillNames, skillName)
 	}
 
 	// AugmentTools appends extra to base without filtering base

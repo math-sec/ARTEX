@@ -272,6 +272,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
 			SkillIndex:               agent.SkillIndexBlock(skillNames),
+			SkillNames:               skillNames,
 		}
 		return extra, def, cleanup
 	})
